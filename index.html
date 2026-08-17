@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Magic Tech Playground: AR Smart Kids</title>
+
+    <!-- เรียกใช้ Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- เรียกใช้ Tone.js สำหรับ Sound Effects -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+
+    <!-- เรียกใช้ MediaPipe Hands -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Mali:wght@400;600;700&display=swap');
+        
+        body {
+            font-family: 'Mali', cursive;
+            background: linear-gradient(135deg, #e0e7ff 0%, #fce7f3 50%, #fef3c7 100%); /* ฟ้าอ่อน -> ชมพูพีช -> เหลืองอ่อน */
+            overflow: hidden;
+            margin: 0;
+            padding: 0;
+            color: #451a03; /* สีน้ำตาลเข้ม อ่านง่าย ไม่ดุเท่าสีดำ */
+        }
+
+        /* คอนเทนเนอร์หลัก รักษาสัดส่วน 16:9 เสมอ */
+        #game-wrapper {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        #game-container {
+            position: relative;
+            width: 100%;
+            max-width: 1280px;
+            aspect-ratio: 16 / 9;
+            background: #ffffff;
+            border-radius: 32px;
+            overflow: hidden;
+            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
+            border: 8px solid #fff;
+        }
+
+        /* Canvas สำหรับวาดวิดีโอและ Cursor */
+        canvas {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            object-fit: cover;
+            z-index: 1;
+            /* ทำให้วิดีโอเบลอนิดๆ เพื่อให้ UI โดดเด่นขึ้น */
+            filter: brightness(0.9) contrast(1.1);
+        }
+
+        video { display: none; }
+
+        /* UI Layer ซ้อนทับ Canvas */
+        #ui-layer {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            z-index: 10;
+            pointer-events: none; /* ให้คลิกทะลุไปหา Logic ได้ */
+            display: flex;
+            flex-direction: column;
+        }
+
+        /* --- CSS Animations --- */
+        @keyframes float {
+            0%, 100% { transform: translateY(0px); }
+            50% { transform: translateY(-8px); }
+        }
+
+        @keyframes spinSlow {
+            from { transform: rotate(0deg); }
+            to { transform: rotate(360deg); }
+        }
+
+        @keyframes bounceGlow {
+            0%, 100% { transform: scale(1); box-shadow: 0 0 15px rgba(52, 211, 153, 0.5); }
+            50% { transform: scale(1.05); box-shadow: 0 0 30px rgba(52, 211, 153, 0.9); }
+        }
+
+        @keyframes shakeSoft {
+            0%, 100% { transform: translateX(0); }
+            25% { transform: translateX(-5px) rotate(-2deg); }
+            75% { transform: translateX(5px) rotate(2deg); }
+        }
+
+        .animate-float { animation: float 3s ease-in-out infinite; }
+        .animate-spin-slow { animation: spinSlow 8s linear infinite; }
+        .feedback-correct { animation: bounceGlow 0.5s ease-in-out; border-color: #4ade80 !important; background-color: #dcfce7 !important; }
+        .feedback-wrong { animation: shakeSoft 0.4s ease-in-out; border-color: #fca5a5 !important; background-color: #fee2e2 !important; }
+
+        /* --- Custom UI Shapes --- */
+        /* ทรงหน้าต่างปราสาท */
+        .castle-window {
+            background-color: rgba(255, 255, 255, 0.85);
+            border: 8px solid #fbcfe8; /* ขอบสีชมพูพาสเทล */
+            border-radius: 40px 40px 16px 16px; /* โค้งมนด้านบน */
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
+            transition: all 0.2s;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            padding: 10px;
+        }
+
+        /* ก้อนเมฆ */
+        .cloud-badge {
+            background: white;
+            border-radius: 50px;
+            padding: 10px 30px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.05);
+            border: 4px solid #bae6fd;
+        }
+
+        /* Overlay */
+        .screen-overlay {
+            position: absolute; inset: 0;
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+            background: rgba(255, 255, 255, 0.9);
+            z-index: 50;
+            backdrop-filter: blur(5px);
+        }
+        .hidden { display: none !important; }
+    </style>
+</head>
+<body>
+
+<div id="game-wrapper">
+    <div id="game-container">
+        
+        <!-- ซ่อนวิดีโอ -->
+        <video id="input_video" autoplay playsinline></video>
+        
+        <!-- Canvas วาดกล้องและ Effect -->
+        <canvas id="output_canvas"></canvas>
+
+        <!-- UI Layer สำหรับเกมเพลย์ -->
+        <div id="ui-layer" class="hidden p-6">
+            <!-- ส่วนบน: Header -->
+            <div class="flex justify-between items-start w-full">
+                <!-- คะแนน -->
+                <div class="flex items-center gap-3 bg-white/90 border-4 border-yellow-300 rounded-full py-2 px-6 shadow-lg animate-float">
+                    <div class="text-4xl animate-spin-slow">⭐</div>
+                    <div class="text-3xl font-bold text-amber-700">คะแนนของหนู: <span id="score-display" class="text-4xl text-amber-500">0</span></div>
+                </div>
+                <!-- เวลา -->
+                <div class="cloud-badge flex items-center gap-2 animate-float" style="animation-delay: 1s;">
+                    <span class="text-4xl">⏳</span>
+                    <span class="text-3xl font-bold text-sky-600" id="time-display">60</span>
+                </div>
+            </div>
+
+            <!-- ส่วนกลาง: 4 ตัวเลือก -->
+            <div class="flex-1 flex justify-center items-center mt-4">
+                <div class="grid grid-cols-2 gap-12 w-full max-w-4xl" id="choices-grid">
+                    <!-- DOM Elements จะถูกสร้างด้วย JavaScript -->
+                </div>
+            </div>
+
+            <!-- ส่วนล่าง: Footer น่ารักๆ -->
+            <div class="w-full text-center pb-2">
+                <p class="text-xl text-white drop-shadow-md font-bold">🪄 ใช้นิ้วชี้และนิ้วโป้งแตะกันเพื่อร่ายมนต์เลือกคำตอบเลย!</p>
+            </div>
+        </div>
+
+        <!-- Feedback Layer (หมี / หุ่นยนต์) -->
+        <div id="feedback-layer" class="absolute inset-0 flex justify-center items-center z-40 hidden pointer-events-none">
+            <!-- สร้างจาก JS -->
+        </div>
+
+        <!-- หน้าจอ Loading -->
+        <div id="loading-screen" class="screen-overlay">
+            <div class="text-8xl animate-bounce mb-4">🌈</div>
+            <h1 class="text-5xl font-bold text-sky-500 mb-4 drop-shadow-sm">กำลังเปิดประตูมิติ...</h1>
+            <p class="text-2xl text-gray-600">รอกล้องเว็บแคมสักครู่นะคะคนเก่ง</p>
+        </div>
+
+        <!-- หน้าจอ เริ่มเกม -->
+        <div id="start-screen" class="screen-overlay hidden">
+            <h1 class="text-6xl font-bold text-pink-500 mb-2 drop-shadow-md text-center">🪄 สวนสนุกเวทมนตร์<br>แห่งเทคโนโลยี 💻</h1>
+            <p class="text-2xl text-gray-700 my-6 text-center bg-yellow-100 p-6 rounded-3xl border-4 border-yellow-300">
+                ภารกิจ: ตามหา <b>"อุปกรณ์คอมพิวเตอร์"</b> ให้เจอ!<br>
+                ใช้นิ้วชี้และนิ้วโป้งจีบหากันเพื่อเลือกภาพนะคะ
+            </p>
+            <button id="start-btn" class="bg-gradient-to-r from-pink-400 to-purple-400 hover:from-pink-500 hover:to-purple-500 text-white font-bold py-4 px-12 rounded-full text-4xl shadow-xl transform transition hover:scale-110 border-4 border-white">
+                ▶ เริ่มผจญภัยเลย!
+            </button>
+        </div>
+
+        <!-- หน้าจอ จบเกม -->
+        <div id="game-over-screen" class="screen-overlay hidden bg-amber-50">
+            <div class="text-8xl mb-4 animate-bounce">🎉</div>
+            <h1 class="text-6xl font-bold text-amber-500 mb-4 drop-shadow-md">หมดเวลาแล้วจ้า!</h1>
+            <h2 class="text-4xl text-gray-700 mb-8">หนูได้ดาวไปทั้งหมด: <span id="final-score" class="text-pink-500 font-bold text-7xl">0</span> ดวง ⭐</h2>
+            <button id="restart-btn" class="bg-gradient-to-r from-green-400 to-teal-400 hover:from-green-500 hover:to-teal-500 text-white font-bold py-4 px-12 rounded-full text-4xl shadow-xl transform transition hover:scale-110 border-4 border-white">
+                ↺ เล่นอีกครั้ง
+            </button>
+        </div>
+    </div>
+</div>
+
+<script>
+    // ฐานข้อมูลรูปภาพ (ใช้ Emoji ขนาดใหญ่และ Text แทนรูปจริงเพื่อให้เห็นชัดเจน)
+    // คลังคำตอบถูก (อุปกรณ์คอมฯ 15 แบบ ตามโจทย์)
+    const correctData = [
+        { id: 'c1', label: 'จอคอมพิวเตอร์', icon: '🖥️' },
+        { id: 'c2', label: 'เมาส์', icon: '🖱️' },
+        { id: 'c3', label: 'คีย์บอร์ด', icon: '⌨️' },
+        { id: 'c4', label: 'เคสคอมพิวเตอร์', icon: '🗄️' },
+        { id: 'c5', label: 'หูฟัง', icon: '🎧' },
+        { id: 'c6', label: 'ลำโพง', icon: '🔊' },
+        { id: 'c7', label: 'เครื่องพิมพ์', icon: '🖨️' },
+        { id: 'c8', label: 'กล้องเว็บแคม', icon: '📷' },
+        { id: 'c9', label: 'แฟลชไดรฟ์', icon: '💾' },
+        { id: 'c10', label: 'โน้ตบุ๊ก', icon: '💻' },
+        { id: 'c11', label: 'แท็บเล็ต', icon: '📱' },
+        { id: 'c12', label: 'จอยสติ๊กเกม', icon: '🎮' },
+        { id: 'c13', label: 'ไมโครโฟน', icon: '🎙️' },
+        { id: 'c14', label: 'สายชาร์จคอมฯ', icon: '🔌' },
+        { id: 'c15', label: 'จอคอมพิวเตอร์ (สไตล์อื่น)', icon: '📺' }
+    ];
+
+    // คลังตัวหลอก (ของใช้ทั่วไป)
+    const wrongData = [
+        { id: 'w1', label: 'แก้วน้ำ', icon: '🥤' },
+        { id: 'w2', label: 'ลูกบอล', icon: '⚽' },
+        { id: 'w3', label: 'สมุดวาดภาพ', icon: '📓' },
+        { id: 'w4', label: 'ดินสอ', icon: '🖍️' },
+        { id: 'w5', label: 'ตุ๊กตาหมี', icon: '🧸' }
+    ];
+
+    // ตัวแปรระบบเกม
+    let gameState = 'INIT'; // INIT, START_MENU, PLAYING, FEEDBACK, GAMEOVER
+    let score = 0;
+    let timeLeft = 60;
+    let timerInterval = null;
+    let currentChoices = []; // เก็บ Data ของข้อที่แสดงอยู่
+    
+    // อ้างอิง DOM Elements
+    const videoEl = document.getElementById('input_video');
+    const canvasEl = document.getElementById('output_canvas');
+    const canvasCtx = canvasEl.getContext('2d');
+    const containerEl = document.getElementById('game-container');
+    
+    const uiLayer = document.getElementById('ui-layer');
+    const choicesGrid = document.getElementById('choices-grid');
+    const scoreDisplay = document.getElementById('score-display');
+    const timeDisplay = document.getElementById('time-display');
+    const feedbackLayer = document.getElementById('feedback-layer');
+    
+    // --- ระบบเสียง (Tone.js) ---
+    let synthCorrect, synthWrong, synthTick;
+    function initAudio() {
+        Tone.start();
+        // เสียงถูก: หวานใส คล้ายเก็บเหรียญ
+        synthCorrect = new Tone.PolySynth(Tone.Synth, {
+            oscillator: { type: "triangle" },
+            envelope: { attack: 0.05, decay: 0.1, sustain: 0.3, release: 1 }
+        }).toDestination();
+        
+        // เสียงผิด: ต่ำๆ สั้นๆ ไม่น่ากลัวเกินไป
+        synthWrong = new Tone.MembraneSynth({
+            pitchDecay: 0.2,
+            octaves: 1.2,
+            oscillator: { type: "sine" },
+            envelope: { attack: 0.01, decay: 0.4, sustain: 0.01, release: 0.4 }
+        }).toDestination();
+
+        synthTick = new Tone.Synth({
+            oscillator: { type: "sine" },
+            envelope: { attack: 0.01, decay: 0.1, sustain: 0, release: 0.1 }
+        }).toDestination();
+    }
+
+    function playCorrect() { if(synthCorrect) synthCorrect.triggerAttackRelease(["C5", "E5", "G5", "C6"], "8n"); }
+    function playWrong() { if(synthWrong) synthWrong.triggerAttackRelease("C2", "8n"); }
+    function playTick() { if(synthTick) synthTick.triggerAttackRelease("G4", "32n"); }
+
+    // --- STREAMING_CHUNK:Game Logic & DOM Manipulation ---
+    // ฟังก์ชันสร้างตัวเลือก 4 ข้อบนหน้าจอ HTML
+    function generateChoices() {
+        const shuffle = arr => arr.sort(() => 0.5 - Math.random());
+        
+        // ก๊อปปี้ Array ป้องกันการแก้ข้อมูลต้นฉบับ
+        let corrects = shuffle([...correctData]);
+        let wrongs = shuffle([...wrongData]);
+
+        // เลือกคำตอบถูก 1 อัน, ตัวหลอก 3 อัน
+        let chosen = [corrects[0]];
+        chosen.push(wrongs[0]);
+        chosen.push(wrongs[1]);
+        chosen.push(wrongs[2]);
+
+        // สับเปลี่ยนตำแหน่ง
+        currentChoices = shuffle(chosen);
+
+        // วาดลง DOM
+        choicesGrid.innerHTML = '';
+        currentChoices.forEach((item, index) => {
+            const isCorrect = correctData.some(c => c.id === item.id);
+            const box = document.createElement('div');
+            // ใส่ ID และ Data Attribute เพื่อไว้ใช้อ้างอิงตอนคลิก
+            box.id = `choice-${index}`;
+            box.className = 'castle-window h-56 cursor-pointer relative';
+            box.dataset.correct = isCorrect;
+            
+            box.innerHTML = `
+                <div class="text-8xl mb-2">${item.icon}</div>
+                <div class="text-2xl font-bold text-center">${item.label}</div>
+            `;
+            choicesGrid.appendChild(box);
+        });
+    }
+
+    function startGame() {
+        initAudio();
+        score = 0;
+        timeLeft = 60;
+        scoreDisplay.innerText = score;
+        timeDisplay.innerText = timeLeft;
+        
+        document.getElementById('start-screen').classList.add('hidden');
+        document.getElementById('game-over-screen').classList.add('hidden');
+        uiLayer.classList.remove('hidden');
+        
+        gameState = 'PLAYING';
+        generateChoices();
+
+        if(timerInterval) clearInterval(timerInterval);
+        timerInterval = setInterval(() => {
+            if (gameState === 'PLAYING') {
+                timeLeft--;
+                timeDisplay.innerText = timeLeft;
+                
+                if (timeLeft > 0 && timeLeft <= 5) {
+                    playTick();
+                    timeDisplay.parentElement.classList.add('animate-pulse', 'border-red-400');
+                    timeDisplay.classList.add('text-red-500');
+                } else if (timeLeft > 5) {
+                    timeDisplay.parentElement.classList.remove('animate-pulse', 'border-red-400');
+                    timeDisplay.classList.remove('text-red-500');
+                }
+
+                if (timeLeft <= 0) endGame();
+            }
+        }, 1000);
+    }
+
+    function endGame() {
+        clearInterval(timerInterval);
+        gameState = 'GAMEOVER';
+        uiLayer.classList.add('hidden');
+        document.getElementById('final-score').innerText = score;
+        document.getElementById('game-over-screen').classList.remove('hidden');
+    }
+
+    document.getElementById('start-btn').addEventListener('click', startGame);
+    document.getElementById('restart-btn').addEventListener('click', startGame);
+
+    // --- STREAMING_CHUNK:Motion Tracking & Visual Effects ---
+    // ตัวแปรเก็บตำแหน่งและ Effect
+    let cursorX = -100;
+    let cursorY = -100;
+    let isPinching = false;
+    let particles = []; // สำหรับ Starburst effect
+
+    // คลาสเก็บชิ้นส่วนดาวสำหรับระเบิดเวลาจีบนิ้ว
+    class Particle {
+        constructor(x, y) {
+            this.x = x; this.y = y;
+            const angle = Math.random() * Math.PI * 2;
+            const speed = Math.random() * 5 + 2;
+            this.vx = Math.cos(angle) * speed;
+            this.vy = Math.sin(angle) * speed;
+            this.life = 1.0; // ค่าความสว่าง 1.0 -> 0
+            this.color = `hsl(${Math.random() * 360}, 100%, 70%)`; // สีพาสเทลรุ้ง
+        }
+        update() {
+            this.x += this.vx; this.y += this.vy;
+            this.life -= 0.05;
+        }
+        draw(ctx) {
+            ctx.save();
+            ctx.globalAlpha = Math.max(0, this.life);
+            ctx.fillStyle = this.color;
+            ctx.beginPath();
+            ctx.arc(this.x, this.y, 6, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+        }
+    }
+
+    // ฟังก์ชันตรวจสอบการเลือกภาพ
+    function checkSelection() {
+        if (gameState !== 'PLAYING') return;
+
+        // คำนวณพิกัดจากหน้าจอ (DOM) 
+        // เนื่องจาก Canvas ซ้อนทับพอดีกับ container พิกัด X,Y ของ MediaPipe จะตรงกับหน้าจอ
+        const canvasRect = canvasEl.getBoundingClientRect();
+        
+        // หาสัดส่วนของ Canvas ปัจจุบัน เทียบกับ Video (ความกว้าง/ยาวจริงๆ บนจอ)
+        // เพื่อให้พิกัดคลิกแม่นยำแม้จะถูก Scale ด้วย CSS
+        for (let i = 0; i < 4; i++) {
+            const boxEl = document.getElementById(`choice-${i}`);
+            if (!boxEl) continue;
+            
+            const rect = boxEl.getBoundingClientRect();
+            
+            // เช็คว่าเคอร์เซอร์ (อ้างอิงจาก window) อยู่ในกรอบของ element หรือไม่
+            // หมายเหตุ: cursorX, cursorY ถูกคำนวณมาเป็นหน่วยพิกเซลของ Canvas จริง (ไม่ใช่หน้าจอ)
+            // เราต้องเทียบด้วยสัดส่วนที่ถูกต้อง
+            
+            // แปลงพิกัดเคอร์เซอร์บน Canvas ให้เป็นพิกัดบน Window
+            const scaleX = canvasRect.width / canvasEl.width;
+            const scaleY = canvasRect.height / canvasEl.height;
+            
+            const screenCursorX = canvasRect.left + (cursorX * scaleX);
+            const screenCursorY = canvasRect.top + (cursorY * scaleY);
+
+            if (screenCursorX >= rect.left && screenCursorX <= rect.right &&
+                screenCursorY >= rect.top && screenCursorY <= rect.bottom) {
+                
+                handleAnswer(boxEl);
+                break; // โดนแล้วหยุดเช็คข้ออื่น
+            }
+        }
+    }
+
+    function handleAnswer(boxEl) {
+        gameState = 'FEEDBACK';
+        const isCorrect = boxEl.dataset.correct === 'true';
+        
+        feedbackLayer.classList.remove('hidden');
+
+        if (isCorrect) {
+            score++;
+            scoreDisplay.innerText = score;
+            playCorrect();
+            boxEl.classList.add('feedback-correct');
+            feedbackLayer.innerHTML = `
+                <div class="bg-white/90 p-8 rounded-3xl border-8 border-green-400 shadow-2xl animate-float flex flex-col items-center">
+                    <div class="text-9xl animate-bounce">🐻</div>
+                    <div class="text-4xl font-bold text-green-600 mt-4">โย่ว! เก่งมาก! ✔️</div>
+                </div>
+            `;
+        } else {
+            playWrong();
+            boxEl.classList.add('feedback-wrong');
+            feedbackLayer.innerHTML = `
+                <div class="bg-white/90 p-8 rounded-3xl border-8 border-red-300 shadow-2xl flex flex-col items-center" style="animation: shakeSoft 0.4s;">
+                    <div class="text-9xl">🤖</div>
+                    <div class="text-4xl font-bold text-red-500 mt-4">เอ๊ะ? ไม่ใช่นะ ❓</div>
+                </div>
+            `;
+        }
+
+        // รอ 0.8 วิ ก่อนเปลี่ยนข้อ (เพิ่มเวลาให้เด็กได้ดู Feedback นิดนึง)
+        setTimeout(() => {
+            feedbackLayer.classList.add('hidden');
+            feedbackLayer.innerHTML = '';
+            if (timeLeft > 0) {
+                generateChoices();
+                gameState = 'PLAYING';
+            }
+        }, 1200);
+    }
+
+    // --- STREAMING_CHUNK:MediaPipe Integration ---
+    function onResults(results) {
+        // เมื่อเริ่มตรวจจับได้ ให้ปิด Loading Screen
+        if (gameState === 'INIT' && results.image) {
+            document.getElementById('loading-screen').classList.add('hidden');
+            document.getElementById('start-screen').classList.remove('hidden');
+            gameState = 'START_MENU';
+            
+            // ตั้งค่าขนาด Canvas ให้ตรงกับ Video ต้นฉบับ
+            canvasEl.width = results.image.width;
+            canvasEl.height = results.image.height;
+        }
+
+        if (gameState === 'INIT') return;
+
+        // ล้างจอ
+        canvasCtx.save();
+        canvasCtx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+        
+        // 1. วาด Video พื้นหลัง (แบบพลิกกลับด้านกระจก)
+        canvasCtx.scale(-1, 1);
+        canvasCtx.translate(-canvasEl.width, 0);
+        canvasCtx.drawImage(results.image, 0, 0, canvasEl.width, canvasEl.height);
+        canvasCtx.restore(); // สำคัญ: คืนค่าพิกัดให้เป็นปกติ
+
+        // 2. ตรวจจับมือและวาดอุ้งเท้าแมว / คทา
+        let handDetected = false;
+        
+        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+            handDetected = true;
+            const landmarks = results.multiHandLandmarks[0];
+            
+            const indexTip = landmarks[8];
+            const thumbTip = landmarks[4];
+
+            // แปลงพิกัดแบบกลับด้านกระจก
+            cursorX = (1 - indexTip.x) * canvasEl.width;
+            cursorY = indexTip.y * canvasEl.height;
+            const thumbX = (1 - thumbTip.x) * canvasEl.width;
+            const thumbY = thumbTip.y * canvasEl.height;
+
+            const dist = Math.hypot(cursorX - thumbX, cursorY - thumbY);
+            // เทียบระยะด้วยสัดส่วนความกว้างจอ เพื่อให้แม่นยำแม้จอเล็ก
+            const pinchThreshold = canvasEl.width * 0.05; 
+
+            // วาดเอฟเฟกต์
+            if (dist < pinchThreshold) {
+                if (!isPinching) {
+                    isPinching = true;
+                    // สร้างอนุภาคระเบิดดาวตอนเริ่มจีบ
+                    for(let i=0; i<15; i++) particles.push(new Particle(cursorX, cursorY));
+                    
+                    // หน่วงเวลาการคลิกเล็กน้อยเพื่อความแม่นยำ
+                    if (gameState === 'PLAYING') {
+                        setTimeout(checkSelection, 100);
+                    }
+                }
+                // วาดไม้คทาตอนจีบ
+                canvasCtx.font = "60px Arial";
+                canvasCtx.fillText("🪄", cursorX - 30, cursorY + 20);
+            } else {
+                isPinching = false;
+                // วาดอุ้งเท้าแมวเล็งเป้าปกติ
+                canvasCtx.font = "60px Arial";
+                canvasCtx.fillText("🐾", cursorX - 30, cursorY + 20);
+                
+                // วาดจุดเหลืองเล็กๆ ที่นิ้วโป้งให้กะระยะง่ายขึ้น
+                canvasCtx.beginPath();
+                canvasCtx.arc(thumbX, thumbY, 8, 0, Math.PI*2);
+                canvasCtx.fillStyle = 'rgba(255,255,255,0.8)';
+                canvasCtx.fill();
+            }
+        }
+
+        // อัปเดตและวาด Particles
+        for (let i = particles.length - 1; i >= 0; i--) {
+            particles[i].update();
+            particles[i].draw(canvasCtx);
+            if (particles[i].life <= 0) particles.splice(i, 1);
+        }
+
+        // แจ้งเตือนหากไม่พบมือ (เฉพาะตอนเล่นเกม)
+        if (!handDetected && gameState === 'PLAYING') {
+            canvasCtx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+            canvasCtx.beginPath();
+            canvasCtx.roundRect(canvasEl.width/2 - 150, canvasEl.width*0.02, 300, 50, 20);
+            canvasCtx.fill();
+            canvasCtx.font = 'bold 24px "Mali"';
+            canvasCtx.fillStyle = '#ef4444';
+            canvasCtx.textAlign = 'center';
+            canvasCtx.fillText('✋ เอามือเข้ามาในกล้องนะคะ', canvasEl.width/2, canvasEl.width*0.02 + 33);
+        }
+    }
+
+    const hands = new Hands({locateFile: (file) => {
+        return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+    }});
+
+    hands.setOptions({
+        maxNumHands: 1,
+        modelComplexity: 1,
+        minDetectionConfidence: 0.65,
+        minTrackingConfidence: 0.65
+    });
+    hands.onResults(onResults);
+
+    const camera = new Camera(videoEl, {
+        onFrame: async () => {
+            await hands.send({image: videoEl});
+        },
+        // กำหนดความละเอียดมาตรฐาน
+        width: 1280,
+        height: 720
+    });
+    
+    camera.start().catch(err => {
+        alert("น้องๆ อย่าลืมกดอนุญาตให้ใช้กล้อง (Allow Camera) น้าา 📸");
+        console.error(err);
+    });
+
+</script>
+</body>
+</html>
